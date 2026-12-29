@@ -1,10 +1,12 @@
-name: TiLing Android APK Build
+name: Build TiLing Android APK
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/main.yml"
+      - "*.zip"
+      - "**/*.zip"
 
 permissions:
   contents: read
@@ -17,30 +19,30 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find and extract source ZIP
+      - name: Extract project ZIP
         shell: bash
         run: |
           set -e
-
-          ZIP_FILE="$(find . -maxdepth 3 -type f -iname 'TiLing_QuestionBank_Import_Dev.zip' | head -n 1)"
+          ZIP_FILE=$(find . -type f -iname "*.zip" -print -quit)
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: Source ZIP not found!"
+            echo "ERROR: Project ZIP not found."
             exit 1
           fi
 
-          mkdir -p "$RUNNER_TEMP/tiling-source"
-          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/tiling-source"
+          mkdir -p "$RUNNER_TEMP/tiling-project"
+          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/tiling-project"
 
-          PROJECT_DIR="$(find "$RUNNER_TEMP/tiling-source" -type f -name settings.gradle.kts -printf '%h\n' | head -n 1)"
+          PROJECT_DIR=$(find "$RUNNER_TEMP/tiling-project" \
+            -name "settings.gradle.kts" -printf '%h\n' -quit)
 
           if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: settings.gradle.kts not found!"
+            echo "ERROR: settings.gradle.kts not found."
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Android project: $PROJECT_DIR"
+          echo "Project directory: $PROJECT_DIR"
 
       - name: Fix ML Kit dependency
         shell: bash
@@ -49,43 +51,121 @@ jobs:
           FILE="$PROJECT_DIR/app/build.gradle.kts"
 
           if [ ! -f "$FILE" ]; then
-            echo "ERROR: app/build.gradle.kts not found!"
+            echo "ERROR: app/build.gradle.kts not found."
             exit 1
           fi
 
           sed -i 's/text-recognition-latin/text-recognition/g' "$FILE"
 
-          echo "ML Kit dependency:"
-          grep -n "text-recognition" "$FILE" || true
+          echo "ML Kit dependency checked."
+
+      - name: Fix JVM target compatibility
+        shell: bash
+        run: |
+          set -e
+
+          python3 - <<'PY'
+          import os
+          import re
+
+          path = os.path.join(
+              os.environ["PROJECT_DIR"],
+              "app",
+              "build.gradle.kts"
+          )
+
+          with open(path, "r", encoding="utf-8") as f:
+              content = f.read()
+
+          match = re.search(r'\bcompileOptions\s*\{', content)
+
+          if match:
+              start = match.end()
+              depth = 1
+              i = start
+
+              while i < len(content) and depth:
+                  if content[i] == "{":
+                      depth += 1
+                  elif content[i] == "}":
+                      depth -= 1
+                  i += 1
+
+              if depth:
+                  raise SystemExit("ERROR: compileOptions block is incomplete.")
+
+              block = content[match.start():i]
+
+              for key in ("sourceCompatibility", "targetCompatibility"):
+                  pattern = rf'(?m)^(\s*){key}\s*=.*$'
+                  replacement = (
+                      rf'\g<1>{key} = JavaVersion.VERSION_17'
+                  )
+
+                  if re.search(pattern, block):
+                      block = re.sub(pattern, replacement, block)
+                  else:
+                      block = block[:-1] + (
+                          f"    {key} = JavaVersion.VERSION_17\n"
+                          "}"
+                      )
+
+              content = content[:match.start()] + block + content[i:]
+
+          else:
+              android = re.search(r'\bandroid\s*\{', content)
+
+              if not android:
+                  raise SystemExit("ERROR: android block not found.")
+
+              insert_at = android.end()
+              block = """
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              """
+
+              content = (
+                  content[:insert_at]
+                  + block
+                  + content[insert_at:]
+              )
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(content)
+
+          print("Java compatibility set to JVM 17.")
+          PY
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: "8.9"
 
-      - name: Build Android APK
+      - name: Build APK
         shell: bash
         run: |
           set -e
           cd "$PROJECT_DIR"
 
-          if [ -f ./gradlew ]; then
+          if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon
+            ./gradlew :app:assembleDebug --no-daemon
           else
-            gradle assembleDebug --no-daemon
+            gradle :app:assembleDebug --no-daemon
           fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: TiLing-Android-APK
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          path: |
+            **/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 7
