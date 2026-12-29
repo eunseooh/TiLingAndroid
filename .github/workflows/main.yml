@@ -23,6 +23,7 @@ jobs:
         shell: bash
         run: |
           set -e
+
           ZIP_FILE=$(find . -type f -iname "*.zip" -print -quit)
 
           if [ -z "$ZIP_FILE" ]; then
@@ -48,6 +49,7 @@ jobs:
         shell: bash
         run: |
           set -e
+
           FILE="$PROJECT_DIR/app/build.gradle.kts"
 
           if [ ! -f "$FILE" ]; then
@@ -56,8 +58,6 @@ jobs:
           fi
 
           sed -i 's/text-recognition-latin/text-recognition/g' "$FILE"
-
-          echo "ML Kit dependency checked."
 
       - name: Fix JVM target compatibility
         shell: bash
@@ -92,7 +92,7 @@ jobs:
                   i += 1
 
               if depth:
-                  raise SystemExit("ERROR: compileOptions block is incomplete.")
+                  raise SystemExit("Incomplete compileOptions block")
 
               block = content[match.start():i]
 
@@ -116,9 +116,10 @@ jobs:
               android = re.search(r'\bandroid\s*\{', content)
 
               if not android:
-                  raise SystemExit("ERROR: android block not found.")
+                  raise SystemExit("android block not found")
 
               insert_at = android.end()
+
               block = """
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
@@ -126,11 +127,7 @@ jobs:
               }
               """
 
-              content = (
-                  content[:insert_at]
-                  + block
-                  + content[insert_at:]
-              )
+              content = content[:insert_at] + block + content[insert_at:]
 
           with open(path, "w", encoding="utf-8") as f:
               f.write(content)
@@ -149,6 +146,12 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Inspect project
+        shell: bash
+        run: |
+          echo "Project files:"
+          find "$PROJECT_DIR" -maxdepth 3 -type f | head -80
+
       - name: Build APK
         shell: bash
         run: |
@@ -162,10 +165,33 @@ jobs:
             gradle :app:assembleDebug --no-daemon
           fi
 
+      - name: Find APK
+        shell: bash
+        run: |
+          set -e
+
+          echo "Searching for generated APK..."
+
+          find "$PROJECT_DIR" -type f -name "*.apk" -print
+
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+
+          APK=$(find "$PROJECT_DIR" -type f -name "*.apk" -print -quit)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: Build finished but no APK was found."
+            echo "Checking build output directories:"
+            find "$PROJECT_DIR" -type d -name outputs -print
+            exit 1
+          fi
+
+          cp "$APK" "$GITHUB_WORKSPACE/dist/TiLing.apk"
+
+          echo "APK copied successfully."
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: TiLing-Android-APK
-          path: |
-            **/app/build/outputs/apk/debug/*.apk
+          path: dist/TiLing.apk
           if-no-files-found: error
